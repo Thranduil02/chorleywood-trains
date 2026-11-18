@@ -5,7 +5,7 @@
   var TFL_DIRECT = 'https://api.tfl.gov.uk';
   var DEFAULT_BASE = 'https://chorleywood-trains.george-parish.workers.dev'; // Cloudflare Worker that holds the Rail Data Marketplace key
   var KEY = 'trains.store.v1';
-  var BUILD = 'v34';
+  var BUILD = 'v35';
   var JP_GAP_MS = window.__JP_GAP_MS != null ? window.__JP_GAP_MS : 300; // the Worker adds a TfL app key (500 requests a minute)
   var DAYS_AHEAD = 2;               // Chiltern timetable stored for today + 2 days
   var RECHECK_MS = 24 * 3600 * 1000; // re-fetch each stored Chiltern day at least this often (near-term times are checked on every launch)
@@ -238,12 +238,20 @@
   function liveChiltern(slot, from, to, manual) {
     var prev = S.live[slot];
     var rq = C.liveBoardRequest(DEFAULT_BASE, '', from, to); // the built-in Worker holds the key
-    if (!manual && prev && !prev.ok && Date.now() - prev.at < 300000) return Promise.resolve(); // back off after a failure
-    return getJson(rq.url, 10000, rq.headers).then(function (j) {
+    if (!manual && prev && !prev.ok && Date.now() - prev.at < 45000) return Promise.resolve(); // brief back-off after a failure
+    // the national rail feed is sometimes slow: allow 20 s, and retry once on a timeout or a 5xx
+    function go(n) {
+      return getJson(rq.url, 20000, rq.headers).catch(function (e) {
+        if (n < 1 && (e && e.name === 'AbortError' || /HTTP 5\d\d/.test(errText(e)))) return sleep(1500).then(function () { return go(n + 1); });
+        throw e;
+      });
+    }
+    return go(0).then(function (j) {
       S.live[slot] = { ok: true, at: Date.now(), rows: C.parseDarwin(j, to), notices: C.parseNotices(j), raw: (j.trainServices || []).length };
     }).catch(function (e) {
       var m = errText(e);
-      S.live[slot] = { ok: false, at: Date.now(), err: /HTTP (401|403)/.test(m) ? 'Key rejected (' + m + ')' : m };
+      // keep the last good board (it goes stale by itself) rather than dropping to timetable on one failed fetch
+      S.live[slot] = prev && prev.ok ? Object.assign({}, prev, { lastErr: m }) : { ok: false, at: Date.now(), err: /HTTP (401|403)/.test(m) ? 'Key rejected (' + m + ')' : m };
     });
   }
   function refreshLive(manual) {

@@ -5,7 +5,7 @@
   var TFL_DIRECT = 'https://api.tfl.gov.uk';
   var DEFAULT_BASE = 'https://chorleywood-trains.george-parish.workers.dev'; // Cloudflare Worker that holds the Rail Data Marketplace key
   var KEY = 'trains.store.v1';
-  var BUILD = 'v35';
+  var BUILD = 'v36';
   var JP_GAP_MS = window.__JP_GAP_MS != null ? window.__JP_GAP_MS : 300; // the Worker adds a TfL app key (500 requests a minute)
   var DAYS_AHEAD = 2;               // Chiltern timetable stored for today + 2 days
   var RECHECK_MS = 24 * 3600 * 1000; // re-fetch each stored Chiltern day at least this often (near-term times are checked on every launch)
@@ -458,7 +458,9 @@
       '<section class="list" aria-label="Stored timetables"><h2>Stored timetables</h2>' + stored + '</section>' +
       '<section class="note"><b>How times are shown.</b> Online, each time is the live prediction, with the timetable time beneath it when they differ. Offline, you see the stored timetable only.</section>' +
       '<button class="btn" type="button" data-act="check"' + (S.syncing ? ' disabled' : '') + '>' + (S.syncing ? 'Checking…' : 'Check now') + '</button>' +
-      '<details><summary>Diagnostics</summary><pre>' + esc(diagnostics()) + '</pre></details>' +
+      '<details id="diag"' + (S.diagOpen ? ' open' : '') + '><summary>Diagnostics</summary>' +
+        '<button class="btn" type="button" data-act="copydiag">' + (S.copied ? 'Copied \u2713' : 'Copy diagnostics') + '</button>' +
+        '<pre>' + esc(diagnostics()) + '</pre></details>' +
       '<section class="note">To install: in Safari tap Share, then Add to Home Screen. Open it once with a connection so the timetables can be stored.</section>' +
       '<button class="btn sec" type="button" data-act="reset">Clear stored data</button>' +
       '<div class="small" style="text-align:center;margin:12px 0">Build ' + BUILD + '</div>' +
@@ -468,6 +470,8 @@
   var appEl = document.getElementById('app');
   function render() {
     if (document.activeElement && document.activeElement.tagName === 'INPUT') return; // don't wipe a field mid-typing
+    var sel = window.getSelection && window.getSelection();
+    if (sel && !sel.isCollapsed && String(sel).length > 0 && appEl.contains(sel.anchorNode)) return; // don't wipe a text selection mid-copy
     var scroll = window.scrollY;
     appEl.innerHTML = S.view === 'data' ? viewData() : viewMain(S.view);
     window.scrollTo(0, scroll);
@@ -484,11 +488,23 @@
   }
   window.addEventListener('hashchange', route);
 
+  document.addEventListener('toggle', function (e) { if (e.target && e.target.id === 'diag') S.diagOpen = e.target.open; }, true);
   document.addEventListener('click', function (e) {
     var el = e.target.closest && e.target.closest('[data-act]');
     if (!el) return;
     var a = el.getAttribute('data-act');
     if (a === 'check') { refreshLive(true); syncAll(true); }
+    else if (a === 'copydiag') {
+      var txt = diagnostics();
+      var done = function () { S.copied = true; render(); setTimeout(function () { S.copied = false; render(); }, 2500); };
+      var fallback = function () {
+        var ta = document.createElement('textarea'); ta.value = txt; ta.style.cssText = 'position:fixed;top:0;opacity:0';
+        document.body.appendChild(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, txt.length);
+        try { document.execCommand('copy'); done(); } catch (x) { /* ignore */ }
+        document.body.removeChild(ta);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, fallback); else fallback();
+    }
     else if (a === 'menu') {
       S.menuOpen = !S.menuOpen; render();
       if (S.menuOpen) { var m = document.querySelector('.menu'); if (m && m.scrollIntoView) m.scrollIntoView({ block: 'end' }); }

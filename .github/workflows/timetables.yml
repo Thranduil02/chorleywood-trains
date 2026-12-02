@@ -1,0 +1,41 @@
+name: Build Chiltern timetables
+
+on:
+  schedule:
+    - cron: '17 3,9,15,21 * * *'   # four times a day (UTC)
+  workflow_dispatch: {}            # lets you run it by hand from the Actions tab
+
+permissions:
+  contents: write
+
+concurrency:
+  group: timetables
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Fetch the previous file (used if a day fails to build)
+        run: curl -fsS "https://raw.githubusercontent.com/${{ github.repository }}/data/chiltern.json" -o prev.json || true
+      - name: Build timetables
+        env:
+          TFL_KEY: ${{ secrets.TFL_KEY }}
+          PREV: prev.json
+          OUT: chiltern.json
+        run: node scripts/build-timetables.js
+      - name: Publish to the data branch (history is replaced each time, so the repo stays small)
+        run: |
+          mkdir ../out && cp chiltern.json ../out/
+          cd ../out
+          git init -q -b data
+          git config user.name "timetable-bot"
+          git config user.email "timetable-bot@users.noreply.github.com"
+          git add chiltern.json
+          git commit -q -m "Chiltern timetables $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data

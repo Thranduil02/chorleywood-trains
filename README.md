@@ -18,3 +18,9 @@ The token is sent to the live-service address in that screen (default: the publi
 
 ## Tests
 `node tests/test_core.js` (logic) and `python3 tests/ui_test.py` (browser, mocked network).
+
+## Pre-built Chiltern timetables
+
+`.github/workflows/timetables.yml` runs `scripts/build-timetables.js` four times a day, walks TfL's journey planner for all four stations (slowly, with the `TFL_KEY` repository secret) and force-pushes the result to an orphan `data` branch as `chiltern.json`. The app downloads that one small file; if it is missing or older than 36 hours it falls back to walking the planner on the phone.
+
+Setup: Settings → Secrets and variables → Actions → New repository secret `TFL_KEY`; then Actions → "Build Chiltern timetables" → Run workflow. If the push step is refused, set Settings → Actions → General → Workflow permissions to "Read and write".

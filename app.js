@@ -5,8 +5,10 @@
   var TFL_DIRECT = 'https://api.tfl.gov.uk';
   var DEFAULT_BASE = 'https://chorleywood-trains.george-parish.workers.dev'; // Cloudflare Worker that holds the Rail Data Marketplace key
   var KEY = 'trains.store.v1';
-  var BUILD = 'v37';
+  var BUILD = 'v38';
   var JP_GAP_MS = window.__JP_GAP_MS != null ? window.__JP_GAP_MS : 300; // the Worker adds a TfL app key (500 requests a minute)
+  var PRE_URL = 'https://raw.githubusercontent.com/Thranduil02/chorleywood-trains/data/chiltern.json'; // built by the GitHub Action
+  var PRE_MAX_AGE = 36 * 3600 * 1000; // older than this and we walk the timetables on the phone instead
   var DAYS_AHEAD = 2;               // Chiltern timetable stored for today + 2 days
   var RECHECK_MS = 24 * 3600 * 1000; // re-fetch each stored Chiltern day at least this often (near-term times are checked on every launch)
   var LIVE_EVERY_MS = 30000;
@@ -174,8 +176,44 @@
     return step.then(function () { return { changed: changed, isNew: isNew }; });
   }
 
+  // Pre-built timetables: one small file made by the GitHub Action. Fetched once per check; null if unavailable.
+  function loadPre() {
+    return getJson(PRE_URL + '?t=' + Math.floor(Date.now() / 60000), 15000).then(function (d) {
+      if (!d || d.v !== 1 || !d.stations) throw new Error('unexpected file');
+      S.pre = d;
+      log('Pre-built timetables: generated ' + (d.generatedLondon || '?') + ' (' + Math.round((Date.now() - d.generatedAt) / 3600000) + ' h ago)');
+    }).catch(function (e) { S.pre = null; log('Pre-built timetables unavailable (' + errText(e) + '); using on-phone sync'); });
+  }
+  // Copies a station's days from the pre-built file; true if it covers every day and direction asked for.
+  function ingestPre(k, lo, hi) {
+    var P = S.pre, st = P && P.stations && P.stations[k];
+    if (!st || !(Date.now() - P.generatedAt < PRE_MAX_AGE)) return false;
+    var today = C.londonNow(Date.now()), CH = ST(k).chiltern, changed = false, isNew = false, i;
+    var dirs = ['toLondon', 'toChorley'];
+    for (var di = 0; di < dirs.length; di++) {
+      for (i = lo; i <= hi; i++) { var dd = st[dirs[di]] && st[dirs[di]][C.dateAdd(today.date, i)]; if (!dd || !Array.isArray(dd.trains)) return false; }
+    }
+    dirs.forEach(function (dk) {
+      var rec = CH[dk] = CH[dk] || { days: {} };
+      Object.keys(rec.days).forEach(function (d) { if (d < C.dateAdd(today.date, -1)) delete rec.days[d]; });
+      Object.keys(st[dk]).forEach(function (date) {
+        var nd = st[dk][date], old = rec.days[date];
+        if (date < C.dateAdd(today.date, -1)) return;
+        if (!old) isNew = true; else if (old.hash !== nd.hash) changed = true;
+        rec.days[date] = { fetchedAt: P.generatedAt, hash: nd.hash, trains: nd.trains };
+      });
+    });
+    var prev = CH.status;
+    CH.error = null; CH.checkedAt = Date.now();
+    CH.status = changed ? 'updated' : (!prev || prev === 'none' || prev === 'error' ? 'new' : (prev === 'updated' && Date.now() - (CH.changedAt || 0) < 864e5 ? 'updated' : 'same'));
+    if (changed) CH.changedAt = Date.now();
+    log(k + ' Chiltern from pre-built file' + (changed ? ' (CHANGED)' : isNew ? ' (new)' : ' (unchanged)'));
+    return true;
+  }
+
   // lo..hi = which days ahead to fetch (0 is today); the app does today for every station first, then the later days
   function syncChiltern(k, force, lo, hi) {
+    if (ingestPre(k, lo, hi)) return Promise.resolve();
     var today = C.londonNow(Date.now()), stn = STATIONS[k], CH = ST(k).chiltern;
     var dirs = [
       { k: 'toLondon', from: stn.rail, to: ID.MYB_RAIL },
@@ -220,7 +258,7 @@
         .catch(function (e) { log(k + ' sync error: ' + errText(e)); save(); })
         .then(worker);
     }
-    return worker().finally(function () { S.syncing = false; render(); });
+    return loadPre().then(worker).finally(function () { S.syncing = false; render(); });
   }
 
   /* ---------- live data ---------- */

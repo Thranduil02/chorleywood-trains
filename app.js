@@ -5,7 +5,7 @@
   var TFL_DIRECT = 'https://api.tfl.gov.uk';
   var DEFAULT_BASE = 'https://chorleywood-trains.george-parish.workers.dev'; // Cloudflare Worker that holds the Rail Data Marketplace key
   var KEY = 'trains.store.v1';
-  var BUILD = 'v36';
+  var BUILD = 'v37';
   var JP_GAP_MS = window.__JP_GAP_MS != null ? window.__JP_GAP_MS : 300; // the Worker adds a TfL app key (500 requests a minute)
   var DAYS_AHEAD = 2;               // Chiltern timetable stored for today + 2 days
   var RECHECK_MS = 24 * 3600 * 1000; // re-fetch each stored Chiltern day at least this often (near-term times are checked on every launch)
@@ -82,7 +82,13 @@
   function errText(e) { return e && e.name === 'AbortError' ? 'timed out' : (e && e.message) || String(e); }
   // TfL calls go through the Worker (one shared key, short cache); if it can't answer, ask TfL directly.
   function tflJson(path, ms) {
-    return getJson(DEFAULT_BASE + '/tfl' + path, ms).catch(function () { return getJson(TFL_DIRECT + path, ms); });
+    return getJson(DEFAULT_BASE + '/tfl' + path, ms).catch(function (e1) {
+      if (/HTTP 404/.test(errText(e1))) throw e1; // a real "not found" from TfL: asking again directly won't change it
+      return getJson(TFL_DIRECT + path, ms).catch(function (e2) {
+        var a = errText(e1), b = errText(e2);
+        throw new Error(a === b ? a : a + ' / direct: ' + b); // keep the Worker's own error visible
+      });
+    });
   }
   function countJ(tt) { return tt.schedules.reduce(function (n, s) { return n + s.j.length; }, 0); }
 
@@ -123,8 +129,8 @@
         return tflJson(url, 15000).catch(function (e) {
           var m = /HTTP (\d+)/.exec((e && e.message) || '');
           if (m && m[1] === '404') return { journeys: [] }; // "no journey found" is an empty result, not a failure
-          if (++tries > 3) throw e;
-          return sleep(m && m[1] === '429' ? Math.max(30000 * (window.__JP_GAP_MS === 0 ? 0 : 1), 0) : tries * 1500).then(go); // rate limited: wait for the minute window to reset
+          if (++tries > 5) throw e;
+          return sleep(m && m[1] === '429' ? Math.max(30000 * (window.__JP_GAP_MS === 0 ? 0 : 1), 0) : [0, 2000, 5000, 10000, 20000, 30000][tries]).then(go); // rate limited: wait for the minute window to reset
         });
       }
       return go().then(function (j) { return sleep(JP_GAP_MS).then(function () { return j; }); });
@@ -196,7 +202,7 @@
     if (S.syncing) return Promise.resolve();
     // don't re-run the whole check on every reload; the home station goes first, then the others are kept ready for a quick switch
     var todo = syncOrder().filter(function (k) {
-      var T = ST(k), gap = T.tfl && T.tfl.out ? 10 * 60000 : 60000;
+      var T = ST(k), gap = T.tfl && T.tfl.out && !(T.chiltern && T.chiltern.error) ? 10 * 60000 : 60000;
       return force || !T.syncTryAt || Date.now() - T.syncTryAt >= gap;
     });
     if (!todo.length) return Promise.resolve();
